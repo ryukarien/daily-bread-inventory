@@ -1,13 +1,15 @@
 import bcrypt from 'bcryptjs'
+import { isSupabaseConfigured } from './supabaseClient'
+import * as sharedDb from './supabaseDb'
 
 const DB_NAME = 'daily-bread-local'
-const DB_VERSION = 3
-const stores = ['users', 'products', 'transactions', 'transaction_items', 'daily_stock', 'day_sessions']
+const DB_VERSION = 5
+const stores = ['users', 'products', 'transactions', 'transaction_items', 'daily_stock', 'day_sessions', 'menu_activity']
 
-// Passwords are stored as bcrypt hashes; the original starter credentials are not shipped in source.
 const initialUsers = [
-  { id: 'admin-local', username: '@admindbfaith', password_hash: '$2a$10$9/U2.zMjAgHCbc2YEjJ83ODZpRQ1lPbz7Ws8MHKB81ErRqfav7VHu', role: 'admin' },
-  { id: 'staff-local', username: '@staffdb1', password_hash: '$2a$10$WNI6Y/5pCQpll9EYwAySKepzYkrIFhmeWgwd7sgJFlCGbs0HBvHQ.', role: 'staff' },
+  { id: 'staff-local', username: '@staff1m', password_hash: '$2b$10$vCuizeIpP558BFxvCep7Z.48G4t0sb8tDCpXxrxKiMRQI.6hrtwt2', role: 'staff' },
+  { id: 'staff2-local', username: '@staff2a', password_hash: '$2b$10$E6ch5l.mHdU.wWhoXx9KQOVcj0fO98OL6bzFCfPj5OgzzLjWN/aWS', role: 'staff' },
+  { id: 'admin-local', username: '@admindb', password_hash: '$2b$10$dD4fVMfV2t0CSoUNQfyOYO1eA/LChp5DkhjP.LxzwukW30EuV9dVK', role: 'admin' },
 ]
 
 export const menu = [
@@ -65,16 +67,15 @@ async function transaction(storeNames, mode, action) {
 }
 
 export async function initialize() {
+  if (isSupabaseConfigured) return sharedDb.initializeSupabase()
   const db = await openDb()
-  const [users, products] = await Promise.all([
-    requestResult(db.transaction('users').objectStore('users').getAll()),
-    requestResult(db.transaction('products').objectStore('products').getAll()),
-  ])
-  if (!users.length) await transaction(['users'], 'readwrite', (tx) => initialUsers.forEach((user) => tx.objectStore('users').put(user)))
+  const products = await requestResult(db.transaction('products').objectStore('products').getAll())
+  await transaction(['users'], 'readwrite', (tx) => initialUsers.forEach((user) => tx.objectStore('users').put(user)))
   if (!products.length) await transaction(['products'], 'readwrite', (tx) => menu.forEach((product) => tx.objectStore('products').put(product)))
 }
 
 export async function authenticate(username, password) {
+  if (isSupabaseConfigured) return sharedDb.authenticateSupabase(username, password)
   const db = await openDb()
   const users = await requestResult(db.transaction('users').objectStore('users').getAll())
   const user = users.find((entry) => entry.username.toLowerCase() === username.trim().toLowerCase())
@@ -82,46 +83,131 @@ export async function authenticate(username, password) {
   return { id: user.id, username: user.username, role: user.role }
 }
 
+export async function restoreAccount() {
+  if (isSupabaseConfigured) return sharedDb.restoreAccountSupabase()
+  return null
+}
+
+export async function signOut() {
+  if (isSupabaseConfigured) return sharedDb.signOutSupabase()
+}
+
 export async function getProducts() {
+  if (isSupabaseConfigured) return sharedDb.getProductsSupabase()
   const db = await openDb()
   return requestResult(db.transaction('products').objectStore('products').getAll())
 }
 
-export async function saveProduct(product) {
-  return transaction(['products'], 'readwrite', (tx) => tx.objectStore('products').put(product))
+export async function saveMenuItem(product, actor) {
+  if (actor?.role !== 'admin') throw new Error('Only the admin can change menu items.')
+  if (isSupabaseConfigured) return sharedDb.saveMenuItemSupabase(product)
+  const db = await openDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['products', 'menu_activity'], 'readwrite')
+    const products = tx.objectStore('products')
+    const existingRequest = products.get(product.id)
+    let changed = false
+    existingRequest.onsuccess = () => {
+      const existing = existingRequest.result
+      const saved = { ...product, stock: existing?.stock ?? null }
+      products.put(saved)
+      const action = existing ? 'updated' : 'added'
+      const details = existing && [
+        existing.name !== saved.name && 'name',
+        existing.category !== saved.category && 'category',
+        Number(existing.price) !== Number(saved.price) && 'price',
+      ].filter(Boolean)
+      if (!existing || details.length) {
+        changed = true
+        const description = existing
+          ? `Menu item "${existing.name}" was updated (${details.join(', ')}).`
+          : `Menu item "${saved.name}" was added.`
+        tx.objectStore('menu_activity').put({
+          id: newId(), action, message: description, changed_by: actor.username,
+          created_at: new Date().toISOString(), read_by: [],
+        })
+      }
+    }
+    existingRequest.onerror = () => reject(existingRequest.error || new Error('Could not read the menu item.'))
+    tx.oncomplete = () => resolve(changed)
+    tx.onerror = () => reject(tx.error || new Error('Could not save this menu item.'))
+    tx.onabort = () => reject(tx.error || new Error('The menu item was not saved.'))
+  })
 }
 
-export async function setProductStock(product) {
+export async function setProductStock(productId, stock, actor) {
+  if (actor?.role !== 'staff') throw new Error('Only staff can update bread stock.')
+  if (stock !== null && (!Number.isInteger(stock) || stock < 0)) throw new Error('Stock must be a whole number or left untracked.')
+  if (isSupabaseConfigured) return sharedDb.setProductStockSupabase(productId, stock)
   const day = new Date().toLocaleDateString('en-CA')
   const db = await openDb()
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['products', 'daily_stock'], 'readwrite')
-    tx.objectStore('products').put(product)
-    if (product.stock !== null) {
-      const dailyStock = tx.objectStore('daily_stock')
-      const request = dailyStock.get(`${day}-${product.id}`)
-      request.onsuccess = () => {
-        const previous = request.result
-        dailyStock.put({
-          id: `${day}-${product.id}`, date: day, product_id: product.id, name: product.name,
-          stock_start: previous ? Math.max(0, previous.stock_start + product.stock - previous.stock_left) : product.stock,
-          stock_left: product.stock,
-        })
+    const products = tx.objectStore('products')
+    const existingRequest = products.get(productId)
+    existingRequest.onsuccess = () => {
+      const product = existingRequest.result
+      if (!product) {
+        tx.abort()
+        reject(new Error('This menu item no longer exists.'))
+        return
       }
+      products.put({ ...product, stock })
+      if (stock !== null) {
+        const dailyStock = tx.objectStore('daily_stock')
+        const request = dailyStock.get(`${day}-${product.id}`)
+        request.onsuccess = () => {
+          const previous = request.result
+          dailyStock.put({
+            id: `${day}-${product.id}`, date: day, product_id: product.id, name: product.name,
+            stock_start: previous ? Math.max(0, previous.stock_start + stock - previous.stock_left) : stock,
+            stock_left: stock,
+          })
+        }
+      }
+      else tx.objectStore('daily_stock').delete(`${day}-${product.id}`)
     }
-    else tx.objectStore('daily_stock').delete(`${day}-${product.id}`)
     tx.oncomplete = () => resolve()
     tx.onerror = () => reject(tx.error || new Error('Could not update stock.'))
     tx.onabort = () => reject(tx.error || new Error('Stock was not updated.'))
   })
 }
 
+export async function getUnreadMenuActivity(userId) {
+  if (isSupabaseConfigured) return sharedDb.getUnreadMenuActivitySupabase(userId)
+  const db = await openDb()
+  const activity = await requestResult(db.transaction('menu_activity').objectStore('menu_activity').getAll())
+  return activity.filter((entry) => !entry.read_by.includes(userId)).sort((a, b) => b.created_at.localeCompare(a.created_at))
+}
+
+export async function markMenuActivityRead(activityId, userId) {
+  if (isSupabaseConfigured) return sharedDb.markMenuActivityReadSupabase(activityId)
+  const db = await openDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction('menu_activity', 'readwrite')
+    const store = tx.objectStore('menu_activity')
+    const request = store.get(activityId)
+    request.onsuccess = () => {
+      if (request.result && !request.result.read_by.includes(userId)) {
+        store.put({ ...request.result, read_by: [...request.result.read_by, userId] })
+      }
+    }
+    request.onerror = () => reject(request.error || new Error('Could not read this menu update.'))
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error || new Error('Could not dismiss this menu update.'))
+    tx.onabort = () => reject(tx.error || new Error('The menu update was not dismissed.'))
+  })
+}
+
 export async function getDaySession(date) {
+  if (isSupabaseConfigured) return sharedDb.getDaySessionSupabase(date)
   const db = await openDb()
   return requestResult(db.transaction('day_sessions').objectStore('day_sessions').get(date))
 }
 
-export async function startDay({ date, opening_cash, opened_by, stockCounts }) {
+export async function startDay({ date, opening_cash, opened_by, stockCounts, actorRole }) {
+  if (actorRole !== 'staff') throw new Error('Only staff can open the shop day.')
+  if (isSupabaseConfigured) return sharedDb.startDaySupabase({ date, opening_cash, stockCounts })
   const db = await openDb()
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['products', 'daily_stock', 'day_sessions'], 'readwrite')
@@ -135,15 +221,28 @@ export async function startDay({ date, opening_cash, opened_by, stockCounts }) {
       }
       const productStore = tx.objectStore('products')
       const stockStore = tx.objectStore('daily_stock')
-      for (const product of stockCounts) {
-        const stock = product.stock === '' || product.stock === null ? null : Number(product.stock)
-        const updated = { ...product, stock }
-        productStore.put(updated)
-        if (stock !== null) stockStore.put({
-          id: `${date}-${product.id}`, date, product_id: product.id,
-          name: product.name, stock_start: stock, stock_left: stock,
-        })
-        else stockStore.delete(`${date}-${product.id}`)
+      for (const count of stockCounts) {
+        const stock = count.stock === null ? null : Number(count.stock)
+        if (!count.id || (stock !== null && (!Number.isInteger(stock) || stock < 0))) {
+          tx.abort()
+          reject(new Error('Each stock count must be a whole number or untracked.'))
+          return
+        }
+        const request = productStore.get(count.id)
+        request.onsuccess = () => {
+          const product = request.result
+          if (!product) {
+            tx.abort()
+            reject(new Error('A counted menu item no longer exists.'))
+            return
+          }
+          productStore.put({ ...product, stock })
+          if (stock !== null) stockStore.put({
+            id: `${date}-${product.id}`, date, product_id: product.id,
+            name: product.name, stock_start: stock, stock_left: stock,
+          })
+          else stockStore.delete(`${date}-${product.id}`)
+        }
       }
       sessions.put({
         id: date, date, opening_cash: Number(opening_cash), opened_by,
@@ -157,7 +256,9 @@ export async function startDay({ date, opening_cash, opened_by, stockCounts }) {
   })
 }
 
-export async function closeDay({ date, closing_cash, closed_by }) {
+export async function closeDay({ date, closing_cash, closed_by, actorRole }) {
+  if (actorRole !== 'staff') throw new Error('Only staff can close the shop day.')
+  if (isSupabaseConfigured) return sharedDb.closeDaySupabase({ date, closing_cash })
   const db = await openDb()
   return new Promise((resolve, reject) => {
     const tx = db.transaction('day_sessions', 'readwrite')
@@ -179,25 +280,54 @@ export async function closeDay({ date, closing_cash, closed_by }) {
 }
 
 export async function getDailyStock(date) {
+  if (isSupabaseConfigured) return sharedDb.getDailyStockSupabase(date)
   const db = await openDb()
   const records = await requestResult(db.transaction('daily_stock').objectStore('daily_stock').getAll())
   return records.filter((record) => record.date === date)
 }
 
-export async function removeProduct(id) {
-  return transaction(['products'], 'readwrite', (tx) => tx.objectStore('products').delete(id))
+export async function removeMenuItem(id, actor) {
+  if (actor?.role !== 'admin') throw new Error('Only the admin can delete menu items.')
+  if (isSupabaseConfigured) return sharedDb.removeMenuItemSupabase(id)
+  const db = await openDb()
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(['products', 'menu_activity'], 'readwrite')
+    const products = tx.objectStore('products')
+    const request = products.get(id)
+    request.onsuccess = () => {
+      const product = request.result
+      if (!product) {
+        tx.abort()
+        reject(new Error('This menu item no longer exists.'))
+        return
+      }
+      products.delete(id)
+      tx.objectStore('menu_activity').put({
+        id: newId(), action: 'deleted', message: `Menu item "${product.name}" was deleted.`,
+        changed_by: actor.username, created_at: new Date().toISOString(), read_by: [],
+      })
+    }
+    request.onerror = () => reject(request.error || new Error('Could not read the menu item.'))
+    tx.oncomplete = () => resolve()
+    tx.onerror = () => reject(tx.error || new Error('Could not delete this menu item.'))
+    tx.onabort = () => reject(tx.error || new Error('The menu item was not deleted.'))
+  })
 }
 
-export async function getTransactions() {
+export async function getTransactions(date) {
+  if (isSupabaseConfigured) return sharedDb.getTransactionsSupabase(date)
   const db = await openDb()
   const [transactions, items] = await Promise.all([
     requestResult(db.transaction('transactions').objectStore('transactions').getAll()),
     requestResult(db.transaction('transaction_items').objectStore('transaction_items').getAll()),
   ])
-  return transactions.map((sale) => ({ ...sale, items: items.filter((item) => item.transaction_id === sale.id) }))
+  return transactions.filter((sale) => !date || sale.date === date)
+    .map((sale) => ({ ...sale, items: items.filter((item) => item.transaction_id === sale.id) }))
 }
 
-export async function saveSale(sale) {
+export async function saveSale(sale, actorRole) {
+  if (actorRole !== 'staff') throw new Error('Only staff can record sales.')
+  if (isSupabaseConfigured) return sharedDb.saveSaleSupabase(sale)
   const db = await openDb()
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['products', 'transactions', 'transaction_items', 'daily_stock', 'day_sessions'], 'readwrite')
@@ -286,7 +416,9 @@ export async function saveSale(sale) {
   })
 }
 
-export async function updateSale(saleId, updates) {
+export async function updateSale(saleId, updates, actorRole) {
+  if (actorRole !== 'staff') throw new Error('Only staff can edit saved sales.')
+  if (isSupabaseConfigured) return sharedDb.updateSaleSupabase(saleId, updates)
   const db = await openDb()
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['products', 'transactions', 'transaction_items', 'daily_stock'], 'readwrite')
@@ -399,7 +531,9 @@ export async function updateSale(saleId, updates) {
   })
 }
 
-export async function voidSale(saleId, voidedBy = '') {
+export async function voidSale(saleId, voidedBy = '', actorRole) {
+  if (actorRole !== 'staff') throw new Error('Only staff can delete saved sales.')
+  if (isSupabaseConfigured) return sharedDb.voidSaleSupabase(saleId)
   const db = await openDb()
   return new Promise((resolve, reject) => {
     const tx = db.transaction(['products', 'transactions', 'transaction_items', 'daily_stock'], 'readwrite')

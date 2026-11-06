@@ -9,8 +9,10 @@ import ReportPage from './pages/ReportPage'
 import DayPage from './pages/DayPage'
 import AdminPage from './pages/AdminPage'
 import { initialize } from './services/localDb'
+import { useAuth } from './hooks/useAuth'
 
 export default function App() {
+  const { user } = useAuth()
   const [status, setStatus] = useState({ loading: true, error: '' })
   useEffect(() => {
     initialize().then(() => setStatus({ loading: false, error: '' }))
@@ -25,16 +27,18 @@ export default function App() {
       <Route path="/login" element={<LoginPage />} />
       <Route element={<ProtectedRoute />}>
         <Route element={<Layout />}>
-          <Route path="/sale" element={<SalePage />} />
-          <Route path="/day" element={<DayPage />} />
-          <Route path="/report" element={<ReportPage />} />
-          <Route path="/inventory" element={<InventoryPage />} />
           <Route element={<ProtectedRoute adminOnly />}>
             <Route path="/admin" element={<AdminPage />} />
           </Route>
+          <Route path="/inventory" element={<InventoryPage />} />
+          <Route path="/report" element={<ReportPage />} />
+          <Route element={<ProtectedRoute staffOnly />}>
+            <Route path="/sale" element={<SalePage />} />
+            <Route path="/day" element={<DayPage />} />
+          </Route>
         </Route>
       </Route>
-      <Route path="*" element={<Navigate to="/sale" replace />} />
+      <Route path="*" element={<Navigate to={user?.role === 'admin' ? '/admin' : '/sale'} replace />} />
     </Routes>
   )
 }

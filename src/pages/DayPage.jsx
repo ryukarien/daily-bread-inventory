@@ -24,12 +24,12 @@ export default function DayPage() {
     setError('')
     try {
       const [items, daySession, dayStock, allSales] = await Promise.all([
-        getProducts(), getDaySession(date), getDailyStock(date), getTransactions(),
+        getProducts(), getDaySession(date), getDailyStock(date), getTransactions(date),
       ])
       setProducts(items.sort((a, b) => a.category.localeCompare(b.category) || a.name.localeCompare(b.name)))
       setSession(daySession || null)
       setStock(dayStock)
-      setSales(allSales.filter((sale) => sale.date === date && !sale.voided))
+      setSales(allSales.filter((sale) => !sale.voided))
       if (!daySession) setStockCounts(Object.fromEntries(items.map((item) => [item.id, ''])))
     } catch (loadError) {
       setError(loadError.message || 'Could not load today’s day setup.')
@@ -42,6 +42,10 @@ export default function DayPage() {
     .reduce((sum, sale) => sum + Math.min(Number(sale.cash || 0), Number(sale.total || 0)), 0)
   const expectedCash = (session?.opening_cash || 0) + paidCash
   const remaining = useMemo(() => new Map(stock.map((item) => [item.product_id, item.stock_left])), [stock])
+  const openingBreadTotal = products.reduce((sum, product) => sum + (stockCounts[product.id] === '' ? 0 : Number(stockCounts[product.id] || 0)), 0)
+  const openingBreadTypes = products.filter((product) => Number(stockCounts[product.id] || 0) > 0).length
+  const remainingBreadTotal = stock.reduce((sum, item) => sum + item.stock_left, 0)
+  const remainingBreadTypes = stock.filter((item) => item.stock_left > 0).length
 
   async function openShopDay(event) {
     event.preventDefault()
@@ -64,8 +68,9 @@ export default function DayPage() {
         date,
         opening_cash: opening,
         opened_by: user.username,
+        actorRole: user.role,
         stockCounts: products.map((product) => ({
-          ...product,
+          id: product.id,
           stock: stockCounts[product.id] === '' || stockCounts[product.id] === undefined
             ? null
             : Number(stockCounts[product.id]),
@@ -88,7 +93,7 @@ export default function DayPage() {
     setSaving(true)
     setError('')
     try {
-      await closeDay({ date, closing_cash: Number(closingCash), closed_by: user.username })
+      await closeDay({ date, closing_cash: Number(closingCash), closed_by: user.username, actorRole: user.role })
       setMessage('Day ended. Your ending cash and remaining bread are saved.')
       await load()
     } catch (closeError) {
@@ -109,8 +114,12 @@ export default function DayPage() {
 
       {!session && <form className="panel day-open-form" onSubmit={openShopDay}>
         <div className="panel-title"><div><h2>Before opening</h2><p className="muted">Count the change money. Add a bread count only for items you want to track today.</p></div></div>
-        <label className="opening-cash-field">Starting change money <span className="hint">Cash already in the drawer before the first customer.</span><div className="currency-input"><span>₱</span><input aria-label="Starting change money" type="number" min="0" step="0.01" value={openingCash} onChange={(event) => setOpeningCash(event.target.value)} placeholder="0.00" inputMode="decimal" /></div></label>
+        <label className="opening-cash-field">Starting change money <span className="hint">Cash already in the drawer before the first customer.</span><div className="currency-input"><span>₱</span><input aria-label="Starting change money" type="number" min="0" step="0.01" value={openingCash} onChange={(event) => setOpeningCash(event.target.value)} placeholder="0" inputMode="decimal" /></div></label>
         <div className="panel-title stock-count-title"><div><h2>Bread ready to sell</h2><p className="muted">Enter a count to track an item today. Leave it blank to keep its stock untracked, or enter 0 if sold out.</p></div><span>{products.length} items</span></div>
+        <section className="day-money-grid stock-summary-grid" aria-label="Opening bread totals">
+          <article className="summary-card"><span>Total bread counted</span><strong>{openingBreadTotal} pcs</strong><small>From the quantities entered below</small></article>
+          <article className="summary-card"><span>Bread types available</span><strong>{openingBreadTypes}</strong><small>Types with a starting count above zero</small></article>
+        </section>
         <div className="opening-stock-list">{products.map((product) => <label className="opening-stock-row" key={product.id}>
           <span><strong>{product.name}</strong><small>{product.category} · {money(product.price)}</small></span>
           <span className="quantity-entry"><input aria-label={`${product.name} starting quantity`} type="number" min="0" step="1" value={stockCounts[product.id] ?? ''} onChange={(event) => setStockCounts((counts) => ({ ...counts, [product.id]: event.target.value }))} inputMode="numeric" placeholder="Not tracked" /><span>pcs</span></span>
@@ -124,6 +133,8 @@ export default function DayPage() {
           <article className="summary-card"><span>Cash sales kept</span><strong>{money(paidCash)}</strong><small>Cash collected after change returned</small></article>
           <article className="summary-card"><span>Expected cash in drawer</span><strong>{money(expectedCash)}</strong><small>Starting cash + net cash from sales</small></article>
           {session.status === 'closed' && <article className="summary-card"><span>Cash counted at close</span><strong>{money(session.closing_cash)}</strong><small>Difference: {money(Number(session.closing_cash) - expectedCash)}</small></article>}
+          <article className="summary-card"><span>Total bread left</span><strong>{remainingBreadTotal} pcs</strong><small>Across tracked items</small></article>
+          <article className="summary-card"><span>Bread types available</span><strong>{remainingBreadTypes}</strong><small>Tracked types with stock remaining</small></article>
         </section>
         <section className="panel report-table-panel">
           <div className="panel-title"><div><h2>Bread left today</h2><p className="muted">Counts update automatically as sales are saved.</p></div><span>{stock.length} tracked</span></div>
@@ -134,7 +145,7 @@ export default function DayPage() {
         </section>
         {session.status === 'open' && <form className="panel close-day-form" onSubmit={endShopDay}>
           <div><h2>End of day</h2><p className="muted">Count the cash in the drawer. Bread left is already calculated from sales.</p></div>
-          <label>Cash counted at close<div className="currency-input"><span>₱</span><input aria-label="Cash counted at close" type="number" min="0" step="0.01" value={closingCash} onChange={(event) => setClosingCash(event.target.value)} placeholder="0.00" inputMode="decimal" /></div></label>
+          <label>Cash counted at close<div className="currency-input"><span>₱</span><input aria-label="Cash counted at close" type="number" min="0" step="0.01" value={closingCash} onChange={(event) => setClosingCash(event.target.value)} placeholder="0" inputMode="decimal" /></div></label>
           <button type="submit" className="button button-primary" disabled={saving}>{saving ? 'Saving…' : 'End shop day'}</button>
         </form>}
         {session.status === 'closed' && <div className="success-banner"><CheckCircle2 size={18} /> Day closed by {session.closed_by} at {new Date(session.closed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}. No new sales can be entered.</div>}

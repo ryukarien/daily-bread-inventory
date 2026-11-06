@@ -24,8 +24,8 @@ export default function ReportPage() {
     setLoading(true)
     setError('')
     try {
-      const [allSales, allProducts, dayStock, session] = await Promise.all([getTransactions(), getProducts(), getDailyStock(targetDate), getDaySession(targetDate)])
-      setSales(allSales.filter((sale) => sale.date === targetDate).sort((a, b) => b.time.localeCompare(a.time)))
+      const [daySales, allProducts, dayStock, session] = await Promise.all([getTransactions(targetDate), getProducts(), getDailyStock(targetDate), getDaySession(targetDate)])
+      setSales(daySales.sort((a, b) => b.time.localeCompare(a.time)))
       setProducts(allProducts)
       setStock(dayStock)
       setDaySession(session || null)
@@ -159,7 +159,7 @@ export default function ReportPage() {
         taken_by: editDraft.type === 'Receivable' ? editDraft.taken_by.trim() : '',
         updated_by: user.username,
         items: editDraft.items,
-      })
+      }, user.role)
       cancelEditing()
       setMessage('Sale updated. Stock and report totals were adjusted.')
       await loadReport(date)
@@ -175,7 +175,7 @@ export default function ReportPage() {
     setError('')
     setMessage('')
     try {
-      await voidSale(sale.id, user.username)
+      await voidSale(sale.id, user.username, user.role)
       if (editingId === sale.id) cancelEditing()
       setMessage('Sale deleted from totals. The report keeps an audit record and tracked stock was returned.')
       await loadReport()
@@ -249,19 +249,20 @@ export default function ReportPage() {
         <section className="panel report-table-panel">
           <div className="panel-title"><h2>Transactions</h2><span>{sales.length} recorded</span></div>
           {!sales.length ? <div className="empty-state">No transactions recorded for this date.</div> :
-            <div className="table-scroll"><table><thead><tr><th>Time</th><th>Type &amp; items</th><th>Discount</th><th>Total</th><th>Payment / taken by</th><th>Action</th></tr></thead><tbody>
+            <div className="table-scroll"><table><thead><tr><th>Time</th><th>Staff</th><th>Type &amp; items</th><th>Discount</th><th>Total</th><th>Payment / taken by</th>{user.role === 'staff' && <th>Action</th>}</tr></thead><tbody>
               {sales.map((sale) => <tr key={sale.id} className={sale.voided ? 'voided-row' : ''}>
-                <td>{formatTime(sale.time)}<small className="cell-sub">{sale.staff}</small></td>
+                  <td>{formatTime(sale.time)}</td>
+                  <td>{sale.staff}</td>
                 <td><strong>{sale.type}{sale.voided ? ' · VOID' : ''}</strong><small className="cell-sub">{sale.items.map((item) => `${item.name} ×${item.qty}`).join(', ')}</small></td>
                 <td>{sale.discount ? `${sale.discount_type} · ${money(sale.discount)}` : '—'}</td>
                 <td>{money(sale.total)}</td>
                 <td>{sale.type === 'Regular' ? `${sale.pay_method} · Cash ${money(sale.cash)} · GCash ${money(sale.gcash)}` : sale.taken_by || '—'}</td>
-                <td>{!sale.voided && <div className="sale-actions">
+                {user.role === 'staff' && <td>{!sale.voided && <div className="sale-actions">
                   <button className="text-button" type="button" onClick={() => startEditing(sale)}><Pencil size={15} /> Edit</button>
                   <button className="text-button danger-text" type="button" onClick={() => handleVoid(sale)}><Trash2 size={15} /> Delete</button>
-                </div>}</td>
+                </div>}</td>}
               </tr>)}
-              {sales.map((sale) => editingId === sale.id && editDraft && !sale.voided && <tr key={`${sale.id}-edit`}><td className="sale-edit-cell" colSpan="6">
+              {user.role === 'staff' && sales.map((sale) => editingId === sale.id && editDraft && !sale.voided && <tr key={`${sale.id}-edit`}><td className="sale-edit-cell" colSpan="7">
                 <form className="sale-edit-form" onSubmit={(event) => { event.preventDefault(); saveEdit(sale) }}>
                   <div className="sale-edit-heading"><div><strong>Edit customer order</strong><small>Correct the items or payment, then save the change.</small></div><button className="icon-button" type="button" aria-label="Cancel editing sale" onClick={cancelEditing}><X size={18} /></button></div>
                   <div className="sale-edit-grid">

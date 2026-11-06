@@ -96,7 +96,7 @@ export default function SalePage() {
         pay_method: saleType === 'Regular' ? payMethod : '', cash: saleType === 'Regular' ? cashAmount : 0,
         gcash: saleType === 'Regular' ? gcashAmount : 0, taken_by: saleType === 'Receivable' ? takenBy.trim() : '',
         voided: false, items: cart,
-      })
+      }, user.role)
       setCart([])
       setCashEntry('')
       setTakenBy('')
@@ -126,6 +126,17 @@ export default function SalePage() {
       <div className="page-heading"><div><p className="eyebrow">DAILY BREAD COUNTER</p><h1>New sale</h1><p className="muted">Tap a bread to add it to this customer's order.</p></div><div className="date-chip">{new Date().toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' })}</div></div>
       {message && <div className="success-banner" role="status">{message}</div>}
       {error && <div className="error-banner" role="alert">{error}</div>}
+      <section className="panel sale-stock-overview" aria-label="Available stock">
+        <div className="panel-title"><div><h2>Stock available today</h2><p className="muted">Remaining counts update as you add items to the order.</p></div><span>{products.filter((product) => product.stock !== null && product.stock !== undefined).length} counted</span></div>
+        <div className="sale-stock-grid">{products.map((product) => {
+          const inCart = cart.find((item) => item.product_id === product.id)?.qty || 0
+          const left = product.stock === null || product.stock === undefined ? null : Math.max(0, product.stock - inCart)
+          return <div className="sale-stock-item" key={product.id}>
+            <strong>{product.name}</strong>
+            <span className={left === 0 ? 'stock-count sold-out' : 'stock-count'}>{left === null ? 'Not counted' : `${left} pcs`}</span>
+          </div>
+        })}</div>
+      </section>
       <div className="sale-layout">
         <section className="panel product-panel">
           <div className="panel-title"><h2>Choose bread</h2><span>{visibleProducts.length} items</span></div>
@@ -141,7 +152,7 @@ export default function SalePage() {
               const untrackedForStaff = user.role === 'staff' && !stockTracked
               return <button type="button" key={product.id} className="product-card" disabled={soldOut || untrackedForStaff} onClick={() => addProduct(product)}>
                 <span className="product-name">{product.name}</span><strong>{money(product.price)}</strong>
-                <span className={soldOut ? 'stock sold-out' : 'stock'}>{stockTracked ? soldOut ? 'Sold out' : `${available} left` : 'Stock not tracked'}</span>
+                {soldOut && <span className="stock sold-out">Sold out</span>}
               </button>
             })}
             {!visibleProducts.length && <div className="empty-state">No items in this category yet.</div>}
@@ -167,7 +178,7 @@ export default function SalePage() {
             {saleType === 'Regular' && <>
               <label>Discount<select value={discountType} onChange={(event) => setDiscountType(event.target.value)}>{discountOptions.map((option) => <option key={option}>{option}</option>)}</select></label>
               <label>Payment method<select value={payMethod} onChange={(event) => setPayMethod(event.target.value)}><option>Cash</option><option>GCash</option><option>GCash + Cash</option></select></label>
-              {(payMethod === 'Cash' || payMethod === 'GCash + Cash') && <label>Cash received{payMethod === 'GCash + Cash' && <small className="hint">GCash remainder: {money(gcashAmount)}</small>}<input type="number" min="0" step="0.01" value={cashEntry} onChange={(event) => setCashEntry(event.target.value)} placeholder="₱0.00" inputMode="decimal" /></label>}
+              {(payMethod === 'Cash' || payMethod === 'GCash + Cash') && <label>Cash received{payMethod === 'GCash + Cash' && <small className="hint">GCash remainder: {money(gcashAmount)}</small>}<input type="number" min="0" step="0.01" value={cashEntry} onChange={(event) => setCashEntry(event.target.value)} placeholder="₱0" inputMode="decimal" /></label>}
               {payMethod === 'Cash' && <div className="change-row">Change <strong>{money(Math.max(0, cashAmount - total))}</strong></div>}
             </>}
             {saleType === 'Receivable' && <label>Taken by<input value={takenBy} onChange={(event) => setTakenBy(event.target.value)} placeholder="Enter person's name" /></label>}

@@ -1,4 +1,5 @@
-export const money = (value) => `₱${Number(value || 0).toFixed(2)}`
+const currencyFormatter = new Intl.NumberFormat(undefined, { minimumFractionDigits: 0, maximumFractionDigits: 2 })
+export const money = (value) => `₱${currencyFormatter.format(Number(value || 0))}`
 export const today = () => new Date().toLocaleDateString('en-CA')
 export const formatTime = (iso) => new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
 
