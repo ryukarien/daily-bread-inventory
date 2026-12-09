@@ -6,6 +6,14 @@ function assertClient() {
   return supabase
 }
 
+function explainConnectionError(error) {
+  const message = error?.message || ''
+  if (error instanceof TypeError || /failed to fetch|networkerror|fetch failed/i.test(message)) {
+    return new Error('Could not reach Supabase (the browser reported “Failed to fetch”). Check that VITE_SUPABASE_URL is your project URL and VITE_SUPABASE_ANON_KEY is the matching public key in GitHub Actions Variables, confirm the Supabase project is active, then redeploy. Also check your network or browser extensions. This is a connection/configuration problem, not an incorrect password.')
+  }
+  return error
+}
+
 async function selectAll(buildQuery) {
   const rows = []
   for (let offset = 0; ; offset += 1000) {
@@ -28,9 +36,14 @@ export async function initializeSupabase() {
 
 export async function authenticateSupabase(username, password) {
   const client = assertClient()
-  const { data, error } = await client.auth.signInWithPassword({ email: authEmail(username), password })
+  let data, error
+  try {
+    ;({ data, error } = await client.auth.signInWithPassword({ email: authEmail(username), password }))
+  } catch (requestError) {
+    throw explainConnectionError(requestError)
+  }
   if (error?.code === 'invalid_credentials') return null
-  if (error) throw new Error(error.message)
+  if (error) throw explainConnectionError(error)
   const result = await client.from('profiles').select('id, username, role').eq('id', data.user.id).single()
   if (result.error) {
     await client.auth.signOut()
@@ -41,8 +54,13 @@ export async function authenticateSupabase(username, password) {
 
 export async function restoreAccountSupabase() {
   const client = assertClient()
-  const { data, error } = await client.auth.getSession()
-  if (error) throw new Error(error.message)
+  let data, error
+  try {
+    ;({ data, error } = await client.auth.getSession())
+  } catch (requestError) {
+    throw explainConnectionError(requestError)
+  }
+  if (error) throw explainConnectionError(error)
   if (!data.session) return null
   const result = await client.from('profiles').select('id, username, role')
     .eq('id', data.session.user.id).single()
